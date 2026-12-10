@@ -9,6 +9,23 @@
   const pad=n=>String(n).padStart(2,'0');
   const validYMD=(y,m,d)=>{if(y<2000||y>new Date().getFullYear()+1||m<1||m>12||d<1)return false;return d<=new Date(y,m,0).getDate()};
 
+  /* ---- عمود الترقيم (م / مسلسل / #) لا يُعتبر كوداً أبداً، والأولوية لعنوان الكود الصريح ---- */
+  const SEQH=new Set(['م','مسلسل','ترقيم','الترقيم','#','ترتيب','الترتيب','no','n']);
+  window.mapHeaders=function(row,defs){const R=row.map(norm),m={},used=new Set(),isSeq=h=>SEQH.has(h);
+    for(const k in defs){const alts=defs[k].map(norm).filter(a=>!(k==='code'&&isSeq(a)));let i=-1;
+      for(const a of alts){const j=R.findIndex((h,ix)=>h===a&&!used.has(ix));if(j>=0){i=j;break}}
+      if(i<0&&k!=='code')i=R.findIndex((h,ix)=>h&&!used.has(ix)&&!isSeq(h)&&h.length>=3&&alts.some(a=>a.length>=3&&h.includes(a)));
+      if(i>=0){m[k]=i;used.add(i)}}
+    return m};
+  HDR.fac.crm=['مصدر التسجيل','قناة التحصيل','التحصيل عبر القطاع التجاري','القطاع التجاري','crm'];
+
+  /* ---- التليفون: عشرة أرقام بلا صفر (أو رقم أرضي بنها 13...) يُضاف له صفر ---- */
+  const fixPhone=raw=>{let d=String(raw??'').replace(/\D/g,'');if(d.length===10&&d[0]!=='0')d='0'+d;else if(d.length===9&&d.startsWith('13'))d='0'+d;return d};
+  /* ---- التصنيف: مصنع/شركة ← صناعية، مغسلة ← أخرى، وغير ذلك ← تجارية (فئة الصناعي والأخرى رسمها واحد) ---- */
+  const autoClass=n=>{n=String(n||'');if(/(مصنع|شركة|شركه)/.test(n))return'صناعية';if(/مغسل/.test(n))return'أخرى';return'تجارية'};
+  const clsAmbiguous=n=>{n=String(n||'');return /(مصنع|شركة|شركه|مغسل)/.test(n)&&!/^\s*(مصنع|شركة|شركه|الشركة|الشركه|مغسل)/.test(n)};
+  window.autoClass=autoClass;
+
   /* ---- التاريخ ---- */
   function dateOrder(vals){let md=0,dm=0;vals.forEach(v=>{const s=String(v??'').replace(/\/{2,}/g,'/').trim(),m=s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/);if(m){const a=+m[1],b=+m[2];if(b>12&&a<=12)md++;else if(a>12&&b<=12)dm++}});return md>dm?'md':'dm'}
   function toISOo(v,ord){
@@ -43,8 +60,9 @@
       if(type==='fac'){const cd=String(o.code??'').trim(),nm=String(o.name??'').trim();
         if(!nm){skipped.push({r:i+1,code:cd,detail:cd&&!/^\d+([\/\\-]\d+)?$/.test(cd)?'صف فاصل/عنوان فرعي: '+cd:'بلا اسم منشأة'+(o.address?' (العنوان: '+o.address+')':'')});continue}}
       const rawDate=g('date');o.date=toISOo(rawDate,ord);o.notes=[];
-      if(map.date!==undefined&&rawDate!==''&&rawDate!=null&&!o.date){o.dateBad=String(rawDate).trim();o.notes.push('تاريخ المعاينة بالسجل القديم: '+o.dateBad)}
-      if(map.phone!==undefined){const raw=String(g('phone')??'').trim();o.phone=normPhone(raw);if(raw&&!/\d/.test(raw))o.notes.push('خانة التليفون: '+raw);else if(o.phone&&![10,11].includes(o.phone.replace(/\D/g,'').length))o.phoneOdd=true}
+      const crmTxt=/^crm$/i.test(String(rawDate??'').trim());o.crm=crmTxt||(map.crm!==undefined&&/crm|تجار|^نعم$|^1$|true|yes/i.test(String(g('crm')??'').trim()));
+      if(map.date!==undefined&&rawDate!==''&&rawDate!=null&&!o.date&&!crmTxt){o.dateBad=String(rawDate).trim();o.notes.push('تاريخ المعاينة بالسجل القديم: '+o.dateBad)}
+      if(map.phone!==undefined){const raw=String(g('phone')??'').trim();o.phone=fixPhone(raw);if(raw&&!/\d/.test(raw))o.notes.push('خانة التليفون: '+raw);else if(o.phone&&![10,11].includes(o.phone.replace(/\D/g,'').length))o.phoneOdd=true}
       if(map.nid!==undefined){o.nid=normNid(g('nid'));o.nidBad=!!o.nid&&o.nid.length!==14}
       if(map.contract!==undefined)o.contract=normContract(g('contract'));
       const b=map.branch!==undefined&&g('branch')!==''?BM[norm(g('branch'))]||BM[String(g('branch')).trim()]:fileBranch?BM[fileBranch]:null;o.br=b||null;o.brRaw=map.branch!==undefined?g('branch'):'';items.push(o)}
@@ -52,9 +70,10 @@
 
   /* ---- ملاحظة قبل الاستيراد (في المعاينة) ---- */
   const impBody0=window.impBody;
-  window.impBody=function(){let h=impBody0();if(IMP.type!=='fac'||!IMP.files.length)return h;
-    let sk=0,bad=0,und=0,tot=0;IMP.files.forEach(f=>{sk+=(f.skipped||[]).length;(f.items||[]).forEach(o=>{tot++;if(!o.date)und++;if(o.dateBad)bad++})});
-    const line=`<p class="m">سيُتخطى <b>${sk}</b> صف (بلا اسم أو فاصل) · بلا تاريخ معاينة صالح: <b>${und}</b> (منها ${bad} تاريخ غير صالح) — يُنشأ لها تقرير بلا تاريخ. ${IMP.files.map(f=>f.ord?'ترتيب التاريخ في '+esc(f.name)+': '+(f.ord==='md'?'شهر/يوم/سنة':'يوم/شهر/سنة'):'').filter(Boolean).join(' · ')}</p>`;
+  window.impBody=function(){let h=impBody0();if(IMP.type!=='fac'||!IMP.files.length)return h.replace(/<tr>#(<th>)/,'<tr><th>#</th>$1');
+    let sk=0,bad=0,und=0,tot=0,crm=0;IMP.files.forEach(f=>{sk+=(f.skipped||[]).length;(f.items||[]).forEach(o=>{tot++;if(o.crm)crm++;else if(!o.date)und++;if(o.dateBad)bad++})});
+    const line=`<p class="m">سيُتخطى <b>${sk}</b> صف (بلا اسم أو فاصل) · منشآت CRM (تحصيل عبر القطاع التجاري، بلا تقرير معاينة): <b>${crm}</b> · بلا تاريخ معاينة صالح: <b>${und}</b> (منها ${bad} تاريخ غير صالح) — يُنشأ لها تقرير بلا تاريخ. ${IMP.files.map(f=>f.ord?'ترتيب التاريخ في '+esc(f.name)+': '+(f.ord==='md'?'شهر/يوم/سنة':'يوم/شهر/سنة'):'').filter(Boolean).join(' · ')}</p>`;
+    h=h.replace(/<tr>#(<th>)/,'<tr><th>#</th>$1');
     return h.replace('<h4>معاينة أول 8 صفوف</h4>',line+'<h4>معاينة أول 8 صفوف</h4>')};
 
   /* ---- الاستيراد ---- */
@@ -64,7 +83,7 @@
     if(IMP.type!=='fac')return impRun0.apply(this,arguments);
     if(IMP.busy)return;if(!cap('import_data'))return alert('ليست لديك صلاحية الاستيراد');
     const all=impAll().filter(o=>o.br);if(!all.length)return alert('لا توجد صفوف صالحة');if(!confirm('بدء استيراد '+all.length+' صف؟'))return;
-    IMP.busy=true;impRender();const errs=[],X=[];let ok=0,upd=0,skip=0,undated=0,nidbad=0,recoded=0,blankContract=0;
+    IMP.busy=true;impRender();const errs=[],X=[];let ok=0,upd=0,skip=0,undated=0,nidbad=0,recoded=0,blankContract=0,crmN=0;const byCls={};
     IMP.files.forEach(f=>(f.skipped||[]).forEach(s=>X.push({kind:'صف مُتخطّى',r:s.r,code:s.code,name:'',detail:s.detail})));
     try{
       const ex=await pagedAll('facilities','id,code'),have=new Map(ex.map(f=>[f.code,f.id])),maxSeq={};
@@ -83,14 +102,16 @@
         seen.add(code);fresh.push({o,code})}
       let done=0;
       for(const part of chunk(fresh,200)){const rows=[];
-        for(const{o,code}of part){const r={code,branch_id:o.br.id,name:o.name,address:o.address||null,owner_name:o.owner||null,tenant_name:o.tenant||null,activity:o.activity||null,contact_phone:o.phone||null,national_id:o.nid||null,classification:isCls(o.cls)?o.cls:null};
+        for(const{o,code}of part){const r={code,branch_id:o.br.id,name:o.name,address:o.address||null,owner_name:o.owner||null,tenant_name:o.tenant||null,activity:o.activity||null,contact_phone:o.phone||null,national_id:o.nid||null,classification:isCls(o.cls)?o.cls:autoClass(o.name),channel:o.crm?'commercial':'direct'};
           if(o.date)r.registered_at=o.date+'T00:00:00Z';if(['متعاقد','غير متعاقد'].includes(o.contract))r.contract_status=o.contract;else blankContract++;
-          if(!o.date){undated++;if(o.dateBad)X.push({kind:'تاريخ معاينة غير صالح',r:o._r,code,name:o.name,detail:'القيمة في الملف: '+o.dateBad});}
+          byCls[r.classification]=(byCls[r.classification]||0)+1;if(o.crm)crmN++;
+          if(!isCls(o.cls)&&clsAmbiguous(o.name))X.push({kind:'تصنيف تلقائي — راجع',r:o._r,code,name:o.name,detail:'صُنّفت «'+r.classification+'» لأن الاسم يحوي كلمة (مصنع/شركة/مغسلة) في غير بدايته'});
+          if(!o.date&&!o.crm){undated++;if(o.dateBad)X.push({kind:'تاريخ معاينة غير صالح',r:o._r,code,name:o.name,detail:'القيمة في الملف: '+o.dateBad});}
           if(o.nidBad){nidbad++;X.push({kind:'رقم قومي ليس 14 رقماً',r:o._r,code,name:o.name,detail:o.nid})}
           if(o.phoneOdd)X.push({kind:'رقم تليفون غير مألوف الطول',r:o._r,code,name:o.name,detail:o.phone});
           rows.push({r,o})}
         const{data,error}=await sb.from('facilities').insert(rows.map(x=>x.r)).select('id,code');if(error){errs.push('دفعة فشلت: '+error.message);continue}
-        const idBy=Object.fromEntries((data||[]).map(f=>[f.code,f.id])),visits=rows.filter(x=>idBy[x.r.code]).map(x=>{const o=x.o,nt=['تقرير معاينة أولي مستورد من السجل القديم'];if(!o.date)nt.push('تاريخ المعاينة غير مسجل بالسجل القديم');(o.notes||[]).forEach(n=>nt.push(n));
+        const idBy=Object.fromEntries((data||[]).map(f=>[f.code,f.id])),visits=rows.filter(x=>idBy[x.r.code]&&!x.o.crm).map(x=>{const o=x.o,nt=['تقرير معاينة أولي مستورد من السجل القديم'];if(!o.date)nt.push('تاريخ المعاينة غير مسجل بالسجل القديم');(o.notes||[]).forEach(n=>nt.push(n));
           return{facility_id:idBy[x.r.code],reason:'مسح',inspected_on:o.date||null,branch_id:o.br.id,status:'approved',notes:nt.join(' — '),snapshot:{imported:true,rs:'مسح',md:o.date||'',br:String(o.br.id),code:x.r.code,nm:o.name||'',ad:o.address||'',ow:o.owner||'',tn:o.tenant||'',cl:x.r.classification||'',ac:o.activity||'',mp:o.phone||'',ni:o.nid||'',cs:o.contract||''}}});
         if(visits.length){const{error:e2}=await sb.from('inspections').insert(visits);if(e2)errs.push('تعذر تسجيل تقارير المعاينة: '+e2.message)}
         ok+=(data||[]).length;done+=part.length;impLog(`<p class="m">جارٍ الاستيراد… ${done} من ${fresh.length}</p>`)}
@@ -98,17 +119,17 @@
     }catch(e){errs.push(String(e.message||e))}
     IMP.busy=false;IMP.report=X;impRender();
     impLog(`<div class="c" style="margin-top:12px"><h3>نتيجة الاستيراد</h3><div class="chips"><span>✅ جديد: <b>${ok}</b></span><span>♻ محدَّث: <b>${upd}</b></span><span>⏭ متخطّى (موجود): <b>${skip}</b></span><span style="color:var(--er)">⚠ أخطاء: <b>${errs.length}</b></span></div>
-<p class="m">أُنشئ تقرير معاينة أولي لكل منشأة جديدة (${ok}) بالبيانات المتاحة في الملف.${undated?'<br>منها <b>'+undated+'</b> بلا تاريخ معاينة صالح (التقرير بلا تاريخ: «غير مسجل»).':''}${recoded?'<br><b>'+recoded+'</b> كود جديد أُعطي لصفوف مكررة أو بلا كود.':''}${blankContract?'<br><b>'+blankContract+'</b> منشأة بلا حالة تعاقد في الملف (سُجّلت «غير متعاقد»).':''}${nidbad?'<br>'+nidbad+' رقم قومي ليس من 14 رقماً.':''}</p>
+<p class="m">أُنشئ تقرير معاينة أولي لكل منشأة جديدة (${ok-crmN}) بالبيانات المتاحة في الملف.${crmN?'<br><b>'+crmN+'</b> منشأة CRM (لا مانع من التوصيل عبر ERP القطاع التجاري): سُجّلت بقناة «القطاع التجاري» بلا تقرير معاينة.':''}<br>التصنيف: ${Object.entries(byCls).map(([k,v])=>k+' '+v).join(' · ')}.${undated?'<br>منها <b>'+undated+'</b> بلا تاريخ معاينة صالح (التقرير بلا تاريخ: «غير مسجل»).':''}${recoded?'<br><b>'+recoded+'</b> كود جديد أُعطي لصفوف مكررة أو بلا كود.':''}${blankContract?'<br><b>'+blankContract+'</b> منشأة بلا حالة تعاقد في الملف (سُجّلت «غير متعاقد»).':''}${nidbad?'<br>'+nidbad+' رقم قومي ليس من 14 رقماً.':''}</p>
 ${X.length?`<button class="btn s" onclick="impReport()">⬇ تحميل تقرير الملاحظات (${X.length}) لمراجعتها</button>`:''}
 ${errs.length?`<div style="max-height:220px;overflow:auto;margin-top:8px">${errs.slice(0,100).map(x=>`<div class="row m">${esc(x)}</div>`).join('')}</div>`:''}</div>`)};
 
   /* ---- شرح الأعمدة ونموذج الملف بصيغة سجل بنها ---- */
-  IMPL.fac=['الكود','اسم المنشأة','العنوان','اسم صاحب المنشأة','تاريخ المعاينه','تليفون','حالة التعاقد (نعم / لا )'];
+  IMPL.fac=['الكود','اسم المنشأة','العنوان','اسم صاحب المنشأة','تاريخ المعاينه','تليفون','حالة التعاقد (نعم / لا )','التصنيف','مصدر التسجيل'];
   window.impTemplate=function(){const t=IMP.type;
     if(t!=='fac'){return exportXlsx('نموذج-استيراد-العينات',{'العينات':[IMPL.samp,['','1/1','مصنع النيل للغزل','بنها','2025-03-16','معمل 1','بسيطة','','300','700','200','40','7.2']]})}
-    exportXlsx('نموذج-استيراد-المنشآت',{'المنشآت':[IMPL.fac,['1/1','مصنع النيل للغزل','المنطقة الصناعية - بنها','أحمد محمد','3/15/2025','01012345678','نعم'],['1/2','مغسلة الأمل','شارع الجمهورية','','','','لا']]})};
+    exportXlsx('نموذج-استيراد-المنشآت',{'المنشآت':[IMPL.fac,['1/1','مصنع النيل للغزل','المنطقة الصناعية - بنها','أحمد محمد','2025-03-15','01012345678','نعم','صناعية',''],['1/2','محل الأمل','شارع الجمهورية','','','1012345678','لا','تجارية',''],['1/3','محل عبد الله','شارع المحطة','عبد الله','','','نعم','تجارية','CRM']]})};
   const imp0=R.imp;
   R.imp=async function(){let h=await imp0.apply(this,arguments);
-    return h.replace(/الكود رقماً \(مثل 3\) يتحوّل إلى 3\/كود الفرع أو بصيغة 3\/1\./,'الكود بصيغة كود الفرع/الرقم (مثل 1/14 = الفرع 1، المنشأة 14)، وإن كُتب رقماً فقط (مثل 14) يتحوّل إلى 1/14. يمكن أن يمتد صف العناوين على صفين (تاريخ المعاينة تحت العناوين). التاريخ: شهر/يوم/سنة أو يوم/شهر/سنة (يُحدَّد من الملف). الكود المكرر أو الفارغ يُعطى كوداً جديداً، والصفوف بلا اسم تُتخطى، ويُنشأ تقرير معاينة لكل منشأة حتى بلا تاريخ.')};
+    return h.replace(/الكود رقماً \(مثل 3\) يتحوّل إلى 3\/كود الفرع أو بصيغة 3\/1\./,'الكود بصيغة كود الفرع/الرقم (مثل 1/14 = الفرع 1، المنشأة 14)، وإن كُتب رقماً فقط (مثل 14) يتحوّل إلى 1/14. عمود الترقيم (م) يُتجاهل. يمكن أن يمتد صف العناوين على صفين (تاريخ المعاينة تحت العناوين). التصنيف (تجارية/صناعية/أخرى) إن لم يُكتب يُحدَّد من الاسم: مصنع أو شركة ← صناعية، مغسلة ← أخرى، وغير ذلك ← تجارية. عشرة أرقام تليفون بلا صفر يُضاف لها صفر. المنشآت المعلَّمة CRM (في خانة التاريخ أو عمود «مصدر التسجيل») أخذت لا مانع عبر ERP القطاع التجاري: تُسجَّل بقناة القطاع التجاري بلا تقرير معاينة. التاريخ: شهر/يوم/سنة أو يوم/شهر/سنة (يُحدَّد من الملف). الكود المكرر أو الفارغ يُعطى كوداً جديداً، والصفوف بلا اسم تُتخطى، ويُنشأ تقرير معاينة لكل منشأة حتى بلا تاريخ.')};
   (window.PARTS=window.PARTS||[]).push('p34');
 })();
